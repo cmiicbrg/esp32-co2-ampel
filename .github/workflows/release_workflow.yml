@@ -18,16 +18,17 @@ jobs:
 
     - name: Set up Python
       uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      with:
+        python-version: '3.13'
 
     - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install platformio
+      run: pip install -r .github/requirements.txt
+
     - name: Run PlatformIO build on selected platforms
       run: platformio run -e esp32doit-devkit-v1
 
     - name: Code static analysis
-      run: platformio check
+      run: platformio check --fail-on-defect high --fail-on-defect medium
 
     # Tags are usually pushed bare, so the release does not exist yet and has to
     # be created here -- that is what the previous action did for us.

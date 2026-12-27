@@ -109,9 +109,9 @@ void checkUpdate()
   if (WiFi.isConnected())
   {
     WiFiClientSecure *client = new WiFiClientSecure;
-    client->setInsecure();
     if (client)
     {
+      client->setInsecure();
       {
         // Add a scoping block for HTTPClient https to make sure it is destroyed before WiFiClientSecure *client is
         HTTPClient https;
@@ -164,9 +164,9 @@ void processOTAUpdate()
   if (WiFi.isConnected())
   {
     WiFiClientSecure *client = new WiFiClientSecure;
-    client->setInsecure();
     if (client)
     {
+      client->setInsecure();
       {
         // Add a scoping block for HTTPClient https to make sure it is destroyed before WiFiClientSecure *client is
         HTTPClient https;
