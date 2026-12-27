@@ -1,11 +1,12 @@
 name: Build
 
-# Because a PR results in a push; this workflow will run when a PR is merged
-# or when a commit is pushed directly to any branch.
+# The `build` job is a required check on main. It has to run on pull_request,
+# because a PR from a fork does not cause a push in this repository.
 on:
+  pull_request:
+    branches: [main]
   push:
-    branches:
-      - '**' # '*' would skip branch names with a slash, e.g. dependabot/...
+    branches: [main]
 
 permissions:
   contents: read

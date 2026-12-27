@@ -1,0 +1,22 @@
+name: Dependabot Auto-merge (Cron)
+
+on:
+  schedule:
+    # Run at 00:49, 08:49, and 16:49 UTC
+    - cron: '49 0,8,16 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  check-aged-prs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: cmiic/dependabot-automation/cron@b0788b6f8e8039ac9b1db5bf2529a09a828676e6 # v2.5.4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          quarantine-days: "1"
+          veto-operators: cmiicbrg
