@@ -61,6 +61,7 @@ HardwareSerial mySerial(2);
 unsigned long getDataTimer = 0;
 int lastCO2 = 0;
 bool MHZ19OK = false;
+bool isMHZ19SetUp = false;
 unsigned long lastSuccessfulWriteTimer = 0;
 unsigned long readCount = 0;
 
@@ -105,6 +106,18 @@ void setChipId()
     lchipId |= ((ESP.getEfuseMac() >> (40 - i)) & 0xff) << i;
   }
   chipId = String(lchipId);
+}
+
+void setupMHZ19()
+{
+  myMHZ19.begin(mySerial);
+  if (myMHZ19.errorCode == RESULT_OK)
+  {
+    myMHZ19.setRange(5000);
+    myMHZ19.autoCalibration(false);
+    isMHZ19SetUp = true;
+  }
+  MHZ19OK = myMHZ19.errorCode == RESULT_OK;
 }
 
 void checkUpdate()
@@ -263,9 +276,16 @@ void readCO2()
 {
   if (!MHZ19OK)
   {
-    // Ask again, only a good answer clears the error
-    myMHZ19.getCO2();
-    MHZ19OK = myMHZ19.errorCode == RESULT_OK;
+    if (isMHZ19SetUp)
+    {
+      // Ask again, only a good answer clears the error
+      myMHZ19.getCO2();
+      MHZ19OK = myMHZ19.errorCode == RESULT_OK;
+    }
+    else
+    {
+      setupMHZ19(); // it didn't answer when the device started
+    }
     if (MHZ19OK)
     {
       setPixel(4, green[0]); // it may have stopped blinking while it was red
@@ -694,10 +714,7 @@ void setup()
   }
 
   mySerial.begin(BAUDRATE, SERIAL_8N1, RX_PIN, TX_PIN);
-  myMHZ19.begin(mySerial);
-  MHZ19OK = myMHZ19.errorCode == RESULT_OK;
-  myMHZ19.setRange(5000);
-  myMHZ19.autoCalibration(false);
+  setupMHZ19();
 
   initFastLED();
 
