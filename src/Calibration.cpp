@@ -1,7 +1,6 @@
 #include "Calibration.h"
 
 #include <stddef.h>
-#include <string.h>
 
 namespace
 {
@@ -24,7 +23,7 @@ void Calibration::begin()
   lastUpdateMs = 0;
   if (state.magic != STATE_MAGIC || state.checksum != calculateChecksum())
   {
-    memset(&state, 0, sizeof(state));
+    state = State();
     state.magic = STATE_MAGIC;
     forgetReadings();
   }
