@@ -1,0 +1,72 @@
+name: CodeQL
+
+# A workflow instead of GitHub's default setup, because that one never runs for
+# a push by Dependabot. security-events: write is for everyone else's runs,
+# results of a pull request are accepted even with Dependabot's read-only token.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '41 3 * * 1'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: codeql-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: actions
+            build-mode: none
+          - language: c-cpp
+            build-mode: manual
+    env:
+      # Outside of the checkout, because findings inside the libraries are not
+      # ours to fix and CodeQL only reports what lies within it.
+      PLATFORMIO_WORKSPACE_DIR: /tmp/pio
+
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Set up Python
+      if: matrix.language == 'c-cpp'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.13'
+
+    - name: Install pio and its dependencies
+      if: matrix.language == 'c-cpp'
+      run: pip install -r .github/requirements.txt
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        languages: ${{ matrix.language }}
+        build-mode: ${{ matrix.build-mode }}
+        queries: security-extended
+
+    - name: Build
+      if: matrix.language == 'c-cpp'
+      run: platformio run -e esp32doit-devkit-v1
+
+    - name: Analyze
+      uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        category: /language:${{ matrix.language }}

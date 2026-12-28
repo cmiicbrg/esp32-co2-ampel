@@ -119,54 +119,46 @@ void checkUpdate()
 {
   if (WiFi.isConnected())
   {
-    WiFiClientSecure *client = new WiFiClientSecure;
-    if (client)
+    std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure);
+    client->setInsecure();
     {
-      client->setInsecure();
-      {
-        // Add a scoping block for HTTPClient https to make sure it is destroyed before WiFiClientSecure *client is
-        HTTPClient https;
-        https.setUserAgent(deviceName + chipId + " " + VERSION);
-        Serial.print("[HTTPS] begin...\n");
-        if (https.begin(*client, lastestVersionURL))
-        { // HTTPS
-          Serial.print("[HTTPS] GET...\n");
-          // start connection and send HTTP header
-          int httpCode = https.GET();
+      // Add a scoping block for HTTPClient https to make sure it is destroyed before WiFiClientSecure *client is
+      HTTPClient https;
+      https.setUserAgent(deviceName + chipId + " " + VERSION);
+      Serial.print("[HTTPS] begin...\n");
+      if (https.begin(*client, lastestVersionURL))
+      { // HTTPS
+        Serial.print("[HTTPS] GET...\n");
+        // start connection and send HTTP header
+        int httpCode = https.GET();
 
-          // httpCode will be negative on error
-          if (httpCode > 0)
+        // httpCode will be negative on error
+        if (httpCode > 0)
+        {
+          // HTTP header has been send and Server response header has been handled
+          Serial.printf("[HTTPS] GET... code: %d\n", httpCode);
+
+          // file found at server
+          if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_MOVED_PERMANENTLY)
           {
-            // HTTP header has been send and Server response header has been handled
-            Serial.printf("[HTTPS] GET... code: %d\n", httpCode);
-
-            // file found at server
-            if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_MOVED_PERMANENTLY)
-            {
-              std::string nV;
-              newVersion = https.getStream().readStringUntil('\n');
-              Serial.println(newVersion);
-            }
+            std::string nV;
+            newVersion = https.getStream().readStringUntil('\n');
+            Serial.println(newVersion);
           }
-          else
-          {
-            Serial.printf("[HTTPS] GET... failed, error: %s\n", https.errorToString(httpCode).c_str());
-          }
-
-          https.end();
         }
         else
         {
-          Serial.printf("[HTTPS] Unable to connect\n");
+          Serial.printf("[HTTPS] GET... failed, error: %s\n", https.errorToString(httpCode).c_str());
         }
 
-        // End extra scoping block
+        https.end();
       }
-      delete client;
-    }
-    else
-    {
-      Serial.println("Unable to create client");
+      else
+      {
+        Serial.printf("[HTTPS] Unable to connect\n");
+      }
+
+      // End extra scoping block
     }
   }
 }
