@@ -196,6 +196,18 @@ void test_sudden_change_is_not_calibrated_as_too_high()
   device.assertCalibrations(0, 0);
 }
 
+void test_small_deviation_at_the_moment_is_not_worth_a_calibration()
+{
+  Device device;
+  device.readFor(18 * 60 - 1, 425);
+  for (int i = 0; i < 4; i++)
+  {
+    device.read(425);
+  }
+  device.read(420);
+  device.assertCalibrations(0, 0);
+}
+
 void test_value_that_is_still_falling_is_not_outdoor_air()
 {
   Device device;
@@ -333,6 +345,7 @@ int main()
   RUN_TEST(test_exactly_400_is_fine);
   RUN_TEST(test_small_deviation_is_not_worth_a_calibration);
   RUN_TEST(test_sudden_change_is_not_calibrated_as_too_high);
+  RUN_TEST(test_small_deviation_at_the_moment_is_not_worth_a_calibration);
   RUN_TEST(test_value_that_is_still_falling_is_not_outdoor_air);
   RUN_TEST(test_sensor_that_drifts_upwards_is_calibrated_on_school_days);
   RUN_TEST(test_history_starts_again_after_a_calibration);

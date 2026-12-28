@@ -176,7 +176,7 @@ bool Calibration::isTooHigh(int ppm) const
     highest = state.blockPpm[i] > highest ? state.blockPpm[i] : highest;
   }
   return lowest > TOO_HIGH_PPM && highest - lowest <= STEADY_PPM &&
-         ppm >= lowest - STEADY_PPM && ppm <= highest + STEADY_PPM &&
+         ppm > TOO_HIGH_PPM && ppm >= lowest - STEADY_PPM && ppm <= highest + STEADY_PPM &&
          state.hours == HISTORY_HOURS && highest <= lowestInHistory() + ABOUT_LOWEST_PPM;
 }
 
