@@ -6,6 +6,7 @@
 
 #include <Update.h>
 #include "Version.h"
+#include "Calibration.h"
 
 #include "MHZ19.h"
 #include <InfluxDbClient.h>
@@ -89,14 +90,9 @@ String newVersion = "";
 unsigned long lastUpdateTimer = 0;
 unsigned int checkCount = 0;
 
-unsigned long timeWithReadingAbove400 = 0;
-unsigned long timeWithReadingBelow500 = 0;
-
-unsigned int sampleCounter = 0;
-#define SAMPLE_SIZE 30
-float samples[SAMPLE_SIZE];
-unsigned int s1DiffBelowThresholdCount = 0;
-// float diffs[SAMPLE_SIZE];
+// Not cleared by a restart, only by a power cut
+RTC_NOINIT_ATTR Calibration::State calibrationState;
+Calibration calibration(calibrationState);
 
 void setChipId()
 {
@@ -272,6 +268,20 @@ void processOTAUpdate()
   }
 }
 
+void calibrateIfNeeded(int ppm, float sensorTemp)
+{
+  const Calibration::Action action = calibration.update(millis(), ppm, lroundf(sensorTemp));
+  if (action != Calibration::NONE)
+  {
+    Serial.println(action == Calibration::TOO_LOW ? "CO2 readings are too low, calibrating .." : "CO2 readings are too high, calibrating ..");
+    myMHZ19.calibrate();
+    if (myMHZ19.errorCode == RESULT_OK)
+    {
+      calibration.calibrated(action);
+    }
+  }
+}
+
 void readCO2()
 {
   if (!MHZ19OK)
@@ -299,8 +309,15 @@ void readCO2()
 
     float CO2;
     CO2 = myMHZ19.getCO2(); // Request CO2 (as ppm)
+    bool isReadingOK = myMHZ19.errorCode == RESULT_OK;
     float mhzTemp = myMHZ19.getTemperature();
+    isReadingOK = isReadingOK && myMHZ19.errorCode == RESULT_OK;
     readCount++;
+    if (isReadingOK && readCount > 4) // the first readings are often wrong
+    {
+      // Includes readings of 0, the library returns that if the sensor is so far off that it would be negative
+      calibrateIfNeeded(CO2, mhzTemp);
+    }
     if (CO2 > 0.0f && !(readCount <= 4 && CO2 > 1400)) // reading is sometimes zero or too high on the first readings -> don't publish obviously wrong values
     {
       showCO2(CO2);
@@ -315,69 +332,6 @@ void readCO2()
       Serial.print("Temp: ");
       Serial.println(temp);
 
-      if (CO2 > 400.0f)
-      {
-        timeWithReadingAbove400 = millis();
-      }
-      if (CO2 < 500.0f)
-      {
-        timeWithReadingBelow500 = millis();
-      }
-      if (millis() - timeWithReadingAbove400 > 600000)
-      {
-        // All readings in the last 10 Minutes have been below 400 -> calibrate
-        Serial.println("Calibrating ..");
-        myMHZ19.calibrate();
-      }
-      samples[sampleCounter % SAMPLE_SIZE] = CO2;
-      float ssDiff = 0;
-      float s1Diff = 0;
-      // float s2Diff = 0;
-      // float s3Diff = 0;
-      // float s4Diff = 0;
-      // float s5Diff = 0;
-
-      if (readCount >= SAMPLE_SIZE)
-      {
-        ssDiff = samples[sampleCounter] - samples[(sampleCounter + 1) % SAMPLE_SIZE];
-        if (CO2_LIGHT_DEBUG)
-        {
-          Serial.print("ssDiff: ");
-          Serial.println(ssDiff);
-        }
-      }
-      if (readCount > SAMPLE_SIZE / 5)
-      {
-        s1Diff = samples[sampleCounter] - samples[(sampleCounter - SAMPLE_SIZE / 5) % SAMPLE_SIZE];
-        if (s1Diff < -15)
-        {
-          s1DiffBelowThresholdCount++;
-        }
-        else
-        {
-          s1DiffBelowThresholdCount = 0;
-        }
-        if (s1DiffBelowThresholdCount >= SAMPLE_SIZE && ssDiff < -400)
-        {
-          if (millis() - timeWithReadingBelow500 > 14400000)
-          {
-            Serial.println("Calibrating ..");
-            myMHZ19.calibrate();
-          }
-        }
-        if (CO2_LIGHT_DEBUG)
-        {
-          Serial.print("s1Diff: ");
-          Serial.println(s1Diff);
-        }
-      }
-
-      sampleCounter++;
-      if (sampleCounter >= SAMPLE_SIZE)
-      {
-        sampleCounter = 0;
-      }
-
       if (isWiFiOK && shouldWriteToInflux)
       {
         sensor.clearFields();
@@ -390,9 +344,8 @@ void readCO2()
         sensor.addField("ppm", CO2);
         sensor.addField("mhzTemp", mhzTemp);
         sensor.addField("readCountSinceLastBoot", readCount);
-        sensor.addField("ssDiff", ssDiff);
-        sensor.addField("s1Diff", s1Diff);
-        sensor.addField("timeAbove500", millis() - timeWithReadingBelow500);
+        sensor.addField("calibrationsTooLow", calibration.tooLowCount());
+        sensor.addField("calibrationsTooHigh", calibration.tooHighCount());
         if (bmeOK)
         {
           float pressure = bme.readPressure();
@@ -568,6 +521,7 @@ void saveParams()
     {
       Serial.println("Calibrating...");
       myMHZ19.calibrate();
+      calibration.forgetReadings();
     }
   }
 }
@@ -683,6 +637,7 @@ void setup()
 {
   Serial.begin(115200);
   setChipId();
+  calibration.begin();
   loadParamsFromSpiffs(); // read params from config.json
 
   setupWifi();
