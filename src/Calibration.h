@@ -8,8 +8,8 @@
  * Calibrating tells the sensor that the air it measures right now has 400 ppm.
  * That is only true for outdoor air, so the moment matters. The sensor has to
  * be calibrated if it shows
- *  - less than 400 ppm for half an hour. There is no air with less CO2, so this
- *    never corrects too much, whatever the CO2 value does.
+ *  - less than 400 ppm for half an hour and right now. There is no air with less
+ *    CO2, so this never corrects too much, whatever the CO2 value does.
  *  - clearly more than 400 ppm, but the value did not change for an hour and is
  *    about the lowest of the last 18 hours. Then the room is empty and aired
  *    out, so this is outdoor air. A value that is still falling is not.
@@ -72,8 +72,10 @@ public:
   // Continues with the given state, or starts from scratch if it is not valid
   void begin();
 
-  // Takes a reading; the sensor has to be calibrated if the result is not NONE
+  // Takes a reading. If the result is not NONE, the sensor has to be calibrated
+  // right away, and calibrated() to be called if that worked.
   Action update(uint32_t nowMs, int ppm, int sensorTemp);
+  void calibrated(Action reason);
 
   // To be called when the sensor was calibrated for another reason. Values
   // from before a calibration cannot be compared to the ones after it.
@@ -86,13 +88,12 @@ private:
   void clearBlock();
   void finishBlock();
   bool isTemperatureSteady() const;
-  bool isTooLow() const;
-  bool isTooHigh() const;
+  bool isTooLow(int ppm) const;
+  bool isTooHigh(int ppm) const;
   int lowestInHistory() const;
-  Action decide() const;
+  Action decide(int ppm) const;
   uint32_t calculateChecksum() const;
 
   State &state;
-  bool hasLastUpdate = false;
-  uint32_t lastUpdateMs = 0;
+  uint32_t lastUpdateMs = 0; // starts with the device, like millis()
 };

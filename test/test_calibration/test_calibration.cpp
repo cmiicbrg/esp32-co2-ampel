@@ -16,6 +16,7 @@ uint32_t now;
 struct Device
 {
   Calibration calibration{state};
+  bool confirmsCalibration = true;
   int tooLow = 0;
   int tooHigh = 0;
 
@@ -27,6 +28,10 @@ struct Device
     const Calibration::Action action = calibration.update(now, ppm, temp);
     tooLow += action == Calibration::TOO_LOW;
     tooHigh += action == Calibration::TOO_HIGH;
+    if (action != Calibration::NONE && confirmsCalibration)
+    {
+      calibration.calibrated(action);
+    }
     return action;
   }
 
@@ -151,6 +156,18 @@ void test_reading_of_zero_counts_as_too_low()
   device.assertCalibrations(1, 0);
 }
 
+void test_above_400_at_the_moment_is_not_calibrated_as_too_low()
+{
+  Device device;
+  device.readFor(59, 380);
+  for (int i = 0; i < 4; i++)
+  {
+    device.read(380);
+  }
+  device.read(800); // the average of the last 5 minutes is still below 400
+  device.assertCalibrations(0, 0);
+}
+
 void test_exactly_400_is_fine()
 {
   Device device;
@@ -164,6 +181,18 @@ void test_small_deviation_is_not_worth_a_calibration()
 {
   Device device;
   device.readFor(24 * 60, 420);
+  device.assertCalibrations(0, 0);
+}
+
+void test_sudden_change_is_not_calibrated_as_too_high()
+{
+  Device device;
+  device.readFor(18 * 60 - 1, 560);
+  for (int i = 0; i < 4; i++)
+  {
+    device.read(560);
+  }
+  device.read(800); // changes the average of the last 5 minutes by less than 10
   device.assertCalibrations(0, 0);
 }
 
@@ -212,6 +241,19 @@ void test_manual_calibration_clears_the_history()
   device.assertCalibrations(0, 0);
 }
 
+void test_calibration_is_repeated_if_the_sensor_does_not_confirm_it()
+{
+  Device device;
+  device.confirmsCalibration = false;
+  device.readFor(18 * 60, 560);
+  device.assertCalibrations(0, 1);
+  TEST_ASSERT_EQUAL(0, device.calibration.tooHighCount());
+  device.confirmsCalibration = true;
+  device.readFor(5, 560);
+  device.assertCalibrations(0, 2);
+  TEST_ASSERT_EQUAL(1, device.calibration.tooHighCount());
+}
+
 // --- restarts and gaps ---
 
 void test_history_survives_hourly_restarts()
@@ -258,6 +300,15 @@ void test_hour_starts_again_after_a_gap()
   device.assertCalibrations(1, 0);
 }
 
+void test_history_starts_again_after_a_gap()
+{
+  Device device;
+  device.readFor(17 * 60, 560);
+  now += 24 * 60 * MINUTE;
+  device.readFor(17 * 60, 560);
+  device.assertCalibrations(0, 0);
+}
+
 void test_overflow_of_millis_does_not_matter()
 {
   now = UINT32_MAX - 30 * MINUTE;
@@ -278,16 +329,20 @@ int main()
   RUN_TEST(test_below_400_is_calibrated_while_the_value_is_still_falling);
   RUN_TEST(test_short_dip_below_400_is_ignored);
   RUN_TEST(test_reading_of_zero_counts_as_too_low);
+  RUN_TEST(test_above_400_at_the_moment_is_not_calibrated_as_too_low);
   RUN_TEST(test_exactly_400_is_fine);
   RUN_TEST(test_small_deviation_is_not_worth_a_calibration);
+  RUN_TEST(test_sudden_change_is_not_calibrated_as_too_high);
   RUN_TEST(test_value_that_is_still_falling_is_not_outdoor_air);
   RUN_TEST(test_sensor_that_drifts_upwards_is_calibrated_on_school_days);
   RUN_TEST(test_history_starts_again_after_a_calibration);
   RUN_TEST(test_manual_calibration_clears_the_history);
+  RUN_TEST(test_calibration_is_repeated_if_the_sensor_does_not_confirm_it);
   RUN_TEST(test_history_survives_hourly_restarts);
   RUN_TEST(test_counters_survive_a_restart);
   RUN_TEST(test_random_memory_after_a_power_cut_is_discarded);
   RUN_TEST(test_hour_starts_again_after_a_gap);
+  RUN_TEST(test_history_starts_again_after_a_gap);
   RUN_TEST(test_overflow_of_millis_does_not_matter);
   return UNITY_END();
 }

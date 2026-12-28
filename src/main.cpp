@@ -260,6 +260,10 @@ void calibrateIfNeeded(int ppm, float sensorTemp)
   {
     Serial.println(action == Calibration::TOO_LOW ? "CO2 readings are too low, calibrating .." : "CO2 readings are too high, calibrating ..");
     myMHZ19.calibrate();
+    if (myMHZ19.errorCode == RESULT_OK)
+    {
+      calibration.calibrated(action);
+    }
   }
 }
 

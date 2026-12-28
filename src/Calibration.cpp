@@ -21,7 +21,7 @@ const int16_t NO_VALUE = INT16_MAX;
 
 void Calibration::begin()
 {
-  hasLastUpdate = false;
+  lastUpdateMs = 0;
   if (state.magic != STATE_MAGIC || state.checksum != calculateChecksum())
   {
     memset(&state, 0, sizeof(state));
@@ -32,16 +32,13 @@ void Calibration::begin()
 
 Calibration::Action Calibration::update(uint32_t nowMs, int ppm, int sensorTemp)
 {
-  const uint32_t elapsed = hasLastUpdate ? nowMs - lastUpdateMs : 0;
-  hasLastUpdate = true;
+  const uint32_t elapsed = nowMs - lastUpdateMs;
   lastUpdateMs = nowMs;
 
   if (elapsed > MAX_GAP_MS)
   {
-    // Nobody knows what happened in between, so the hour starts again
-    clearBlock();
-    state.blocks = 0;
-    state.nextBlock = 0;
+    // Nobody knows what happened in between
+    forgetReadings();
   }
   else
   {
@@ -63,15 +60,16 @@ Calibration::Action Calibration::update(uint32_t nowMs, int ppm, int sensorTemp)
   if (state.blockMs >= BLOCK_MS)
   {
     finishBlock();
-    action = decide();
-    if (action != NONE)
-    {
-      (action == TOO_LOW ? state.tooLowCount : state.tooHighCount)++;
-      forgetReadings();
-    }
+    action = decide(ppm);
   }
   state.checksum = calculateChecksum();
   return action;
+}
+
+void Calibration::calibrated(Action reason)
+{
+  (reason == TOO_LOW ? state.tooLowCount : state.tooHighCount)++;
+  forgetReadings();
 }
 
 void Calibration::forgetReadings()
@@ -125,17 +123,19 @@ void Calibration::finishBlock()
   }
 }
 
-Calibration::Action Calibration::decide() const
+// Gets the latest reading too, because the sensor is calibrated to the air of
+// this moment. The averages don't show it if someone has just come close.
+Calibration::Action Calibration::decide(int ppm) const
 {
   if (state.blocks < WINDOW_BLOCKS || !isTemperatureSteady())
   {
     return NONE;
   }
-  if (isTooLow())
+  if (isTooLow(ppm))
   {
     return TOO_LOW;
   }
-  return isTooHigh() ? TOO_HIGH : NONE;
+  return isTooHigh(ppm) ? TOO_HIGH : NONE;
 }
 
 bool Calibration::isTemperatureSteady() const
@@ -150,8 +150,12 @@ bool Calibration::isTemperatureSteady() const
   return highest - lowest <= STEADY_TEMP;
 }
 
-bool Calibration::isTooLow() const
+bool Calibration::isTooLow(int ppm) const
 {
+  if (ppm >= CALIBRATED_PPM)
+  {
+    return false;
+  }
   for (int i = 1; i <= TOO_LOW_BLOCKS; i++)
   {
     if (state.blockPpm[(state.nextBlock + WINDOW_BLOCKS - i) % WINDOW_BLOCKS] >= CALIBRATED_PPM)
@@ -162,7 +166,7 @@ bool Calibration::isTooLow() const
   return true;
 }
 
-bool Calibration::isTooHigh() const
+bool Calibration::isTooHigh(int ppm) const
 {
   int lowest = state.blockPpm[0];
   int highest = state.blockPpm[0];
@@ -172,6 +176,7 @@ bool Calibration::isTooHigh() const
     highest = state.blockPpm[i] > highest ? state.blockPpm[i] : highest;
   }
   return lowest > TOO_HIGH_PPM && highest - lowest <= STEADY_PPM &&
+         ppm >= lowest - STEADY_PPM && ppm <= highest + STEADY_PPM &&
          state.hours == HISTORY_HOURS && highest <= lowestInHistory() + ABOUT_LOWEST_PPM;
 }
 
