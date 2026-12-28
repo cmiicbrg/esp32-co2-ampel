@@ -166,7 +166,7 @@ void processOTAUpdate()
 {
   if (WiFi.isConnected())
   {
-    WiFiClientSecure *client = new WiFiClientSecure;
+    std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure); // also freed if the update fails
     if (client)
     {
       client->setInsecure();
@@ -251,7 +251,6 @@ void processOTAUpdate()
 
         // End extra scoping block
       }
-      delete client;
     }
     else
     {
@@ -262,6 +261,12 @@ void processOTAUpdate()
 
 void readCO2()
 {
+  if (!MHZ19OK)
+  {
+    // Ask again, only a good answer clears the error
+    myMHZ19.getCO2();
+    MHZ19OK = myMHZ19.errorCode == RESULT_OK;
+  }
   if (MHZ19OK)
   {
     // bme.takeForcedMeasurement();
