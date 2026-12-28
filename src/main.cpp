@@ -24,8 +24,11 @@
 
 /* WiFi */
 #define START_SETUP_PIN 0
+#define RECONNECT_INTERVAL 60000
+#define RESTART_WITHOUT_UPLOAD 86400000 // 24 hours
 
 bool isWiFiOK = false;
+unsigned long reconnectTimer = 0;
 char influxDBURL[40] = "";
 char influxDBOrg[32] = "";
 char influxDBBucket[32] = "";
@@ -59,6 +62,7 @@ HardwareSerial mySerial(2);
 unsigned long getDataTimer = 0;
 int lastCO2 = 0;
 bool MHZ19OK = false;
+bool isMHZ19SetUp = false;
 unsigned long lastSuccessfulWriteTimer = 0;
 unsigned long readCount = 0;
 
@@ -98,6 +102,18 @@ void setChipId()
     lchipId |= ((ESP.getEfuseMac() >> (40 - i)) & 0xff) << i;
   }
   chipId = String(lchipId);
+}
+
+void setupMHZ19()
+{
+  myMHZ19.begin(mySerial);
+  if (myMHZ19.errorCode == RESULT_OK)
+  {
+    myMHZ19.setRange(5000);
+    myMHZ19.autoCalibration(false);
+    isMHZ19SetUp = true;
+  }
+  MHZ19OK = myMHZ19.errorCode == RESULT_OK;
 }
 
 void checkUpdate()
@@ -159,7 +175,7 @@ void processOTAUpdate()
 {
   if (WiFi.isConnected())
   {
-    WiFiClientSecure *client = new WiFiClientSecure;
+    std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure); // also freed if the update fails
     if (client)
     {
       client->setInsecure();
@@ -244,7 +260,6 @@ void processOTAUpdate()
 
         // End extra scoping block
       }
-      delete client;
     }
     else
     {
@@ -269,6 +284,23 @@ void calibrateIfNeeded(int ppm, float sensorTemp)
 
 void readCO2()
 {
+  if (!MHZ19OK)
+  {
+    if (isMHZ19SetUp)
+    {
+      // Ask again, only a good answer clears the error
+      myMHZ19.getCO2();
+      MHZ19OK = myMHZ19.errorCode == RESULT_OK;
+    }
+    else
+    {
+      setupMHZ19(); // it didn't answer when the device started
+    }
+    if (MHZ19OK)
+    {
+      setPixel(4, green[0]); // it may have stopped blinking while it was red
+    }
+  }
   if (MHZ19OK)
   {
     // bme.takeForcedMeasurement();
@@ -323,8 +355,10 @@ void readCO2()
           sensor.addField("humidity", bme.readHumidity());
           sensor.addField("pressure", pressure);
         }
-        client.writePoint(sensor);
-        lastSuccessfulWriteTimer = millis();
+        if (client.writePoint(sensor))
+        {
+          lastSuccessfulWriteTimer = millis();
+        }
       }
 
       lastCO2 = CO2;
@@ -481,6 +515,7 @@ void saveParams()
 
     client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
     shouldWriteToInflux = client.validateConnection();
+    lastSuccessfulWriteTimer = millis(); // time without these settings doesn't count
 
     if (strcmp(calibrateNowParam.getValue(), "1") == 0)
     {
@@ -514,6 +549,14 @@ void initIfAllBuildFlagsAreSet()
     WiFi.begin(WIFI_SSID, WIFI_PASS);
   }
 #endif
+}
+
+/**
+ * Returns when the Wi-Fi is set up or after the timeout of the portal
+ */
+bool startSetupHotspot()
+{
+  return wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
 }
 
 void setupWifi()
@@ -552,8 +595,37 @@ void setupWifi()
   wm.setHostname((deviceName + chipId).c_str());
   if (strcmp(useWifi, "1") == 0)
   {
-    isWiFiOK = wm.autoConnect((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
+    wm.setEnableConfigPortal(false);
+    isWiFiOK = wm.autoConnect();
+    // Open the setup hotspot only for the first setup, not every time the Wi-Fi is down
+    if (!isWiFiOK && !wm.getWiFiIsSaved())
+    {
+      isWiFiOK = startSetupHotspot();
+    }
   }
+}
+
+/**
+ * Restores the connections to the Wi-Fi and to InfluxDB while the measurements go on
+ */
+void keepConnected()
+{
+  if (strcmp(useWifi, "1") != 0 || millis() - reconnectTimer < RECONNECT_INTERVAL)
+  {
+    return;
+  }
+  isWiFiOK = WiFi.status() == WL_CONNECTED;
+  if (!isWiFiOK)
+  {
+    // The ESP32 itself gives up after some errors and doesn't try at all once the setup hotspot was open
+    Serial.println("Reconnecting to Wi-Fi ...");
+    WiFi.reconnect();
+  }
+  else if (!shouldWriteToInflux)
+  {
+    shouldWriteToInflux = client.validateConnection();
+  }
+  reconnectTimer = millis(); // only now, because an attempt can take longer than the interval
 }
 
 void toggleShouldStartPortal()
@@ -573,6 +645,8 @@ void setup()
   pinMode(START_SETUP_PIN, INPUT_PULLUP);
   attachInterrupt(START_SETUP_PIN, toggleShouldStartPortal, FALLING);
 
+  client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
+  client.setInsecure();
   if (isWiFiOK)
   {
     if (CO2_LIGHT_DEBUG)
@@ -591,16 +665,11 @@ void setup()
       Serial.print("Firmware Path: ");
       Serial.println(firmwarePath);
     }
-    client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
-    client.setInsecure();
     shouldWriteToInflux = client.validateConnection();
   }
 
   mySerial.begin(BAUDRATE, SERIAL_8N1, RX_PIN, TX_PIN);
-  myMHZ19.begin(mySerial);
-  MHZ19OK = myMHZ19.errorCode == RESULT_OK;
-  myMHZ19.setRange(5000);
-  myMHZ19.autoCalibration(false);
+  setupMHZ19();
 
   initFastLED();
 
@@ -667,12 +736,13 @@ void loop()
     if (WiFi.status() == WL_CONNECTED)
     {
       wm.startWebPortal();
+      portalRunning = true;
     }
     else
     {
-      isWiFiOK = wm.autoConnect((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
+      isWiFiOK = startSetupHotspot();
+      shouldShowPortal = false; // it is closed again
     }
-    portalRunning = true;
   }
   else if (!shouldShowPortal && portalRunning)
   {
@@ -694,9 +764,11 @@ void loop()
     checkCount++;
     lastUpdateTimer = millis();
   }
-  if (!isWiFiOK && strcmp(useWifi, "1") == 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBOrg, "") != 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBToken, "") != 0)
+  keepConnected();
+  // Last resort in case something hangs that keepConnected() can't repair
+  if (strcmp(useWifi, "1") == 0 && strcmp(influxDBURL, "") != 0 && strcmp(influxDBOrg, "") != 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBToken, "") != 0)
   {
-    if (millis() - lastSuccessfulWriteTimer > 3600000)
+    if (millis() - lastSuccessfulWriteTimer > RESTART_WITHOUT_UPLOAD)
     {
       ESP.restart();
     }

@@ -38,6 +38,11 @@ You should be able to do a build for around USD 22,00
   800 ppm is some target referred to in some publications, for classroom-settings this is rather hard to achieve.
 * Use a Bluetooth client like NRF Connect to connect. CO<sub>2</sub> ppm will be the only characteristic available right now.
 
+## Wi-Fi
+* As long as no Wi-Fi is saved, the device opens its setup hotspot for two minutes each time it is powered on.
+* After that the hotspot only opens if you press the BOOT button (GPIO 0) while the device is running without a Wi-Fi connection, for example because the password has changed. The device doesn't measure while the hotspot is open.
+* If the Wi-Fi or InfluxDB is not available, the device keeps measuring and tries to connect again every minute. If InfluxDB is configured but nothing could be sent to it for 24 hours, the device restarts.
+
 ## Config 
 If you want to configure initial WIFI and InfluxDB you may want to set following environment variables:
 - WIFI_SSID - WIFI access point name
