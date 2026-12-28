@@ -266,6 +266,10 @@ void readCO2()
     // Ask again, only a good answer clears the error
     myMHZ19.getCO2();
     MHZ19OK = myMHZ19.errorCode == RESULT_OK;
+    if (MHZ19OK)
+    {
+      setPixel(4, green[0]); // it may have stopped blinking while it was red
+    }
   }
   if (MHZ19OK)
   {
@@ -538,6 +542,7 @@ void saveParams()
 
     client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
     shouldWriteToInflux = client.validateConnection();
+    lastSuccessfulWriteTimer = millis(); // time without these settings doesn't count
 
     if (strcmp(calibrateNowParam.getValue(), "1") == 0)
     {
@@ -635,7 +640,6 @@ void keepConnected()
   {
     return;
   }
-  reconnectTimer = millis();
   isWiFiOK = WiFi.status() == WL_CONNECTED;
   if (!isWiFiOK)
   {
@@ -647,6 +651,7 @@ void keepConnected()
   {
     shouldWriteToInflux = client.validateConnection();
   }
+  reconnectTimer = millis(); // only now, because an attempt can take longer than the interval
 }
 
 void toggleShouldStartPortal()
@@ -789,7 +794,7 @@ void loop()
   }
   keepConnected();
   // Last resort in case something hangs that keepConnected() can't repair
-  if (strcmp(useWifi, "1") == 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBOrg, "") != 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBToken, "") != 0)
+  if (strcmp(useWifi, "1") == 0 && strcmp(influxDBURL, "") != 0 && strcmp(influxDBOrg, "") != 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBToken, "") != 0)
   {
     if (millis() - lastSuccessfulWriteTimer > RESTART_WITHOUT_UPLOAD)
     {
