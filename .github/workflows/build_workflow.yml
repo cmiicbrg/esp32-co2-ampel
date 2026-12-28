@@ -27,6 +27,9 @@ jobs:
     - name: Install pio and its dependencies
       run: pip install -r .github/requirements.txt
 
+    - name: Unit tests
+      run: platformio test -e native
+
     - name: Run PlatformIO build on selected platforms
       run: platformio run -e esp32doit-devkit-v1
 
