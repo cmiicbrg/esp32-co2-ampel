@@ -37,7 +37,6 @@ char lastestVersionURL[60] = "";
 char firmwarePath[60] = "";
 char useWifi[2] = "1";
 bool shouldShowPortal = false;
-bool portalRunning = false;
 char tempOffsetBME[5] = "-3.0";
 
 WiFiManager wm;
@@ -480,13 +479,15 @@ void saveParams()
   Serial.println("Save params");
   if (influxDBURL != influxDBURLParam.getValue() || influxDBBucket != influxDBBucketParam.getValue())
   {
-    strcpy(influxDBURL, influxDBURLParam.getValue());
-    strcpy(influxDBOrg, influxDBOrgParam.getValue());
-    strcpy(influxDBBucket, influxDBBucketParam.getValue());
-    if (strcmp(influxDBTokenParam.getValue(), "") != 0)
+    // An empty field means that the token hasn't changed, because the portal never shows it.
+    // With a new URL it has to be entered again, or a stranger could have it sent to their own server.
+    if (strcmp(influxDBTokenParam.getValue(), "") != 0 || strcmp(influxDBURLParam.getValue(), influxDBURL) != 0)
     {
       strcpy(influxDBToken, influxDBTokenParam.getValue());
     }
+    strcpy(influxDBURL, influxDBURLParam.getValue());
+    strcpy(influxDBOrg, influxDBOrgParam.getValue());
+    strcpy(influxDBBucket, influxDBBucketParam.getValue());
     strcpy(lastestVersionURL, lastestVersionURLParam.getValue());
     strcpy(firmwarePath, firmwarePathParam.getValue());
 
@@ -552,10 +553,25 @@ void initIfAllBuildFlagsAreSet()
 }
 
 /**
+ * WiFiManager installs any firmware that is uploaded to its portal and has no setting to turn that off
+ */
+void blockFirmwareUpload()
+{
+  // Called before WiFiManager registers its own pages, the first one that matches is used
+  for (const char *page : {R_update, R_updatedone})
+  {
+    wm.server->on(page, []() { wm.server->send(404); });
+  }
+}
+
+/**
  * Returns when the Wi-Fi is set up or after the timeout of the portal
  */
 bool startSetupHotspot()
 {
+  // The portal has no login, and WiFiManager would also open it to the Wi-Fi the device is connected to
+  WiFi.disconnect();
+  WiFi.mode(WIFI_AP);
   return wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
 }
 
@@ -585,6 +601,7 @@ void setupWifi()
   wm.addParameter(&calibrateNowParam);
 
   wm.setSaveParamsCallback(saveParams);
+  wm.setWebServerCallback(blockFirmwareUpload);
   std::vector<const char *> menu = {"wifi", "info", "param", "sep", "restart", "exit"};
   wm.setMenu(menu);
 
@@ -628,9 +645,9 @@ void keepConnected()
   reconnectTimer = millis(); // only now, because an attempt can take longer than the interval
 }
 
-void toggleShouldStartPortal()
+void requestSetupHotspot()
 {
-  shouldShowPortal = !shouldShowPortal;
+  shouldShowPortal = true;
 }
 
 void setup()
@@ -643,7 +660,7 @@ void setup()
   setupWifi();
 
   pinMode(START_SETUP_PIN, INPUT_PULLUP);
-  attachInterrupt(START_SETUP_PIN, toggleShouldStartPortal, FALLING);
+  attachInterrupt(START_SETUP_PIN, requestSetupHotspot, FALLING);
 
   client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
   client.setInsecure();
@@ -731,27 +748,10 @@ void loop()
     FastLED.show();
     getBlinkTimer = millis();
   }
-  if (shouldShowPortal && !portalRunning)
+  if (shouldShowPortal)
   {
-    if (WiFi.status() == WL_CONNECTED)
-    {
-      wm.startWebPortal();
-      portalRunning = true;
-    }
-    else
-    {
-      isWiFiOK = startSetupHotspot();
-      shouldShowPortal = false; // it is closed again
-    }
-  }
-  else if (!shouldShowPortal && portalRunning)
-  {
-    wm.stopWebPortal();
-    portalRunning = false;
-  }
-  if (portalRunning)
-  {
-    wm.process();
+    isWiFiOK = startSetupHotspot();
+    shouldShowPortal = false; // it is closed again
   }
   if (isWiFiOK && ((millis() > 45000 && checkCount == 0) || millis() - lastUpdateTimer > 3600000)) // 43200000))
   {

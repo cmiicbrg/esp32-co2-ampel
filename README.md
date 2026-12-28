@@ -40,7 +40,8 @@ You should be able to do a build for around USD 22,00
 
 ## Wi-Fi
 * As long as no Wi-Fi is saved, the device opens its setup hotspot for two minutes each time it is powered on.
-* After that the hotspot only opens if you press the BOOT button (GPIO 0) while the device is running without a Wi-Fi connection, for example because the password has changed. The device doesn't measure while the hotspot is open.
+* After that the hotspot only opens if you press the BOOT button (GPIO 0) while the device is running. The device disconnects from the Wi-Fi and doesn't measure while the hotspot is open.
+* The hotspot is called `CO2 Ampel <number>` and its password is `pass<number>`, so anyone nearby can use it while it is open. They can change the settings, but they can't see the saved passwords. If you change the InfluxDB URL, you have to enter the token again.
 * If the Wi-Fi or InfluxDB is not available, the device keeps measuring and tries to connect again every minute. If InfluxDB is configured but nothing could be sent to it for 24 hours, the device restarts.
 
 ## Config 
