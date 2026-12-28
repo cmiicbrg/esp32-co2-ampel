@@ -47,5 +47,16 @@ If you want to configure initial WIFI and InfluxDB you may want to set following
 
 If you don't set the vars, WIFI or INFLUX DB client will fail gracefully and you will still be able to get a reading using the LEDs or Bluetooth
 
+## Calibration
+The MH-Z19 drifts, so the device calibrates it automatically. Calibrating tells the sensor that the current air has 400 ppm, like outdoor air. This happens when the sensor shows
+- less than 400 ppm for half an hour, or
+- more than 420 ppm, but the value has been steady for an hour and is about the lowest of the last 18 hours. Then the room is empty and aired out.
+
+Both only count while the temperature of the sensor is steady, because sun or cold air on the sensor changes its readings for a while.
+
+This works best if the device is always powered and the room is empty and aired out at least once a day. Without power it forgets the last 18 hours and starts again. The InfluxDB fields `calibrationsTooLow` and `calibrationsTooHigh` count the calibrations since the device was plugged in.
+
+You can test the rules without a device: `pio test -e native` (needs g++).
+
 ## Wiring
 For 38 Pin ESP32 see [docs/wiring38.md](docs/wiring38.md)
