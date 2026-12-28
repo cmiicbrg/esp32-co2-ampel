@@ -600,6 +600,9 @@ void setupWifi()
 
   wm.setConnectTimeout(10);
   wm.setConfigPortalTimeout(120);
+  // By default, every page view starts the timeout again. A phone that stays in the hotspot could keep the
+  // device from measuring for good.
+  wm.setWebPortalClientCheck(false);
 
   wm.setClass("invert");
   wm.setHostname((deviceName + chipId).c_str());
@@ -743,10 +746,7 @@ void loop()
   }
   if (shouldShowPortal)
   {
-    // By default, every page view starts the timeout again. A phone that stays in the hotspot could keep the
-    // device from measuring for good.
-    wm.setWebPortalClientCheck(false);
-    wm.setConfigPortalTimeout(300);
+    wm.setConfigPortalTimeout(300); // someone wants to change something, so take more time than after the start
     isWiFiOK = startSetupHotspot();
     shouldShowPortal = false; // it is closed again
   }
