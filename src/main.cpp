@@ -476,6 +476,7 @@ void saveParams()
     if (strcmp(influxDBTokenParam.getValue(), "") != 0 || strcmp(influxDBURLParam.getValue(), influxDBURL) != 0)
     {
       strcpy(influxDBToken, influxDBTokenParam.getValue());
+      influxDBTokenParam.setValue("", 128); // the portal would show it from now on
     }
     strcpy(influxDBURL, influxDBURLParam.getValue());
     strcpy(influxDBOrg, influxDBOrgParam.getValue());
@@ -742,6 +743,10 @@ void loop()
   }
   if (shouldShowPortal)
   {
+    // By default, every page view starts the timeout again. A phone that stays in the hotspot could keep the
+    // device from measuring for good.
+    wm.setWebPortalClientCheck(false);
+    wm.setConfigPortalTimeout(300);
     isWiFiOK = startSetupHotspot();
     shouldShowPortal = false; // it is closed again
   }
