@@ -4,6 +4,7 @@
 #include <ArduinoJson.h> // https://github.com/bblanchon/ArduinoJson
 #include <SPIFFS.h>
 
+#include <Ticker.h>
 #include <Update.h>
 #include "Version.h"
 #include "Calibration.h"
@@ -25,6 +26,7 @@
 /* WiFi */
 #define START_SETUP_PIN 0
 #define RECONNECT_INTERVAL 60000
+#define MAX_HOTSPOT_SECONDS 900
 #define RESTART_WITHOUT_UPLOAD 86400000 // 24 hours
 
 bool isWiFiOK = false;
@@ -565,6 +567,10 @@ bool startSetupHotspot()
   // The portal has no login, and WiFiManager would also open it to the Wi-Fi the device is connected to
   WiFi.disconnect();
   WiFi.mode(WIFI_AP);
+  // Every page view starts WiFiManager's timeout again, so nobody is shut out while using the portal. This
+  // limit is for the case that it never ends, because the device doesn't measure meanwhile.
+  Ticker limit;
+  limit.once(MAX_HOTSPOT_SECONDS, []() { wm.stopConfigPortal(); });
   return wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
 }
 
@@ -600,9 +606,6 @@ void setupWifi()
 
   wm.setConnectTimeout(10);
   wm.setConfigPortalTimeout(120);
-  // By default, every page view starts the timeout again. A phone that stays in the hotspot could keep the
-  // device from measuring for good.
-  wm.setWebPortalClientCheck(false);
 
   wm.setClass("invert");
   wm.setHostname((deviceName + chipId).c_str());
@@ -746,7 +749,7 @@ void loop()
   }
   if (shouldShowPortal)
   {
-    wm.setConfigPortalTimeout(300); // someone wants to change something, so take more time than after the start
+    wm.setConfigPortalTimeout(300); // someone wants to change something, so wait longer than after the start
     isWiFiOK = startSetupHotspot();
     shouldShowPortal = false; // it is closed again
   }
