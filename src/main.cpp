@@ -316,7 +316,13 @@ bool startSetupHotspot()
   // limit is for the case that it never ends, because the device doesn't measure meanwhile.
   Ticker limit;
   limit.once(MAX_HOTSPOT_SECONDS, []() { wm.stopConfigPortal(); });
-  return wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
+  const bool isConnected = wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
+  if (!settings.useWifi)
+  {
+    WiFi.mode(WIFI_OFF); // it is connected if the Wi-Fi was entered as well
+    return false;
+  }
+  return isConnected;
 }
 
 void setupWifi()
@@ -459,13 +465,25 @@ void loop()
     wm.setConfigPortalTimeout(300); // someone wants to change something, so wait longer than after the start
     isWiFiOK = startSetupHotspot();
     shouldShowPortal = false; // it is closed again
+    // What was measured before is too old to be sent now
+    for (Average *average : {&averageCO2, &averageTemperature, &averageHumidity, &averagePressure})
+    {
+      average->take();
+    }
   }
-  if (shouldCalibrate && isMHZ19SetUp)
+  if (shouldCalibrate)
   {
-    Serial.println("Calibrating...");
-    myMHZ19.calibrate();
-    calibration.forgetReadings();
-    shouldCalibrate = false;
+    shouldCalibrate = false; // also without the sensor: the air may be a different one when it is back
+    if (isMHZ19SetUp)
+    {
+      Serial.println("Calibrating...");
+      myMHZ19.calibrate();
+      calibration.forgetReadings();
+    }
+    else
+    {
+      Serial.println("Not calibrating, the MH-Z19 doesn't answer");
+    }
   }
   keepConnected();
   // Last resort in case something hangs that keepConnected() can't repair

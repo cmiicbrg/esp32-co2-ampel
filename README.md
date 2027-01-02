@@ -62,7 +62,7 @@ To set up a device with its first flash, set these environment variables and ena
 - `WIFI_SSID` and `WIFI_PASS` - the Wi-Fi
 - `SERVER_ADDRESS` - the host name of the server
 
-They only fill in what is not set up yet. Never publish such a build, anyone can read the Wi-Fi password from it.
+They only fill in what is not set up yet. A server that was deleted in the setup counts as that after the next restart. Never publish such a build, anyone can read the Wi-Fi password from it.
 
 ## Calibration
 The MH-Z19 drifts, so the device calibrates it automatically. Calibrating tells the sensor that the current air has 400 ppm, like outdoor air. This happens when the sensor shows
