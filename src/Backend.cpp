@@ -5,7 +5,6 @@
 #include "RootCertificates.h"
 
 static const char *const DEVICE_TYPE = "co2-ampel";
-static const int MAX_ANSWER_LENGTH = 1000;
 
 // They stay connected from one reading to the next: connecting takes the ESP32 about four seconds, because of
 // the certificate, and the device does nothing else meanwhile
@@ -26,16 +25,15 @@ static int post(Settings &settings, const char *path, const JsonDocument &json)
   }
   else if (status != HTTP_CODE_NO_CONTENT)
   {
-    const int length = http.getSize(); // -1 if the server doesn't tell
-    if (length >= 0 && length <= MAX_ANSWER_LENGTH)
+    // Not with getString(): it waits forever if the connection breaks in the middle, and reads a page of any
+    // size if this is some other server
+    static char answer[500]; // static, because checking the certificate needs the stack
+    const size_t length = client.readBytes(answer, constrain(http.getSize(), 0, (int)sizeof(answer) - 1));
+    answer[length] = '\0';
+    Serial.printf("The server answers %d: %s\n", status, answer);
+    if ((int)length != http.getSize())
     {
-      Serial.printf("The server answers %d: %s\n", status, http.getString().c_str());
-    }
-    else
-    {
-      // Some other server, because of a typing error for example. Reading its page could take long.
-      Serial.printf("The server answers %d and is probably no sensor-backend\n", status);
-      client.stop();
+      client.stop(); // or the rest would be taken for the next answer
     }
   }
   http.end(); // stays connected if the server allows it

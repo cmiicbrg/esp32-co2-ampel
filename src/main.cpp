@@ -283,10 +283,13 @@ void useBuildSettings()
 #endif
 
 #if defined(WIFI_SSID) && defined(WIFI_PASS)
-  WiFi.mode(WIFI_STA);
-  if (WiFi.psk() == "") // Only on first run
+  if (settings.useWifi)
   {
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    WiFi.mode(WIFI_STA);
+    if (!wm.getWiFiIsSaved()) // Only on first run
+    {
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
   }
 #endif
 }
