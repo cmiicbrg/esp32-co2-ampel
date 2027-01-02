@@ -42,17 +42,27 @@ You should be able to do a build for around USD 22,00
 * As long as no Wi-Fi is saved, the device opens its setup hotspot each time it is powered on. It closes after two minutes in which nobody opens a page.
 * After that the hotspot only opens if you press the BOOT button (GPIO 0) while the device is running. It closes after five minutes in which nobody opens a page.
 * The hotspot always closes after 15 minutes. While it is open, the device is disconnected from the Wi-Fi and doesn't measure. If you need more time, press the BOOT button again.
-* The hotspot is called `CO2 Ampel <number>` and its password is `pass<number>`, so anyone nearby can use it while it is open. They can change the settings, but they can't see the saved passwords. If you change the InfluxDB URL, you have to enter the token again.
-* If the Wi-Fi or InfluxDB is not available, the device keeps measuring and tries to connect again every minute. If InfluxDB is configured but nothing could be sent to it for 24 hours, the device restarts.
+* The hotspot is called `CO2 Ampel <number>` and its password is `pass<number>`, so anyone nearby can use it while it is open. They can change the settings, but they can't see the saved Wi-Fi password.
+* If the Wi-Fi or the server is not available, the device keeps measuring and tries again every minute. What it measures in the meantime is not sent later. If no server answered for 24 hours, the device restarts.
 
-## Config 
-If you want to configure initial WIFI and InfluxDB you may want to set following environment variables:
-- WIFI_SSID - WIFI access point name
-- WIFI_PASS - WIFI password
-- INFLUXDB_URL - URL of your Influx-DB
-- INFLUXDB_DB_NAME - Name of the Influx DB to write to
+## Server
+The device can send its readings to a [sensor-backend](https://github.com/cmiicbrg/sensor-backend), once a minute with the average of that minute. It works without one too.
 
-If you don't set the vars, WIFI or INFLUX DB client will fail gracefully and you will still be able to get a reading using the LEDs or Bluetooth
+To connect a device:
+1. Open its setup hotspot and choose **Setup**. Enter the host name of the server, for example `sensors.example.org`, and write down the approval code.
+2. Choose **Configure WiFi** and enter the Wi-Fi.
+3. After about a minute, the device is in the server's list. Compare the code, then approve the device there.
+
+The device proves who it is with a key that it made up itself. If you enter another server, it makes up a new key and has to be approved again, so that no server learns the key for another one.
+
+It sends readings only to a server that has a valid certificate from [Let's Encrypt](https://letsencrypt.org) for its name. The device has no clock, so it also accepts a certificate that has expired.
+
+## Settings from the build
+To set up a device with its first flash, set these environment variables and enable the lines in `platformio.ini` that use them:
+- `WIFI_SSID` and `WIFI_PASS` - the Wi-Fi
+- `SERVER_ADDRESS` - the host name of the server
+
+They only fill in what is not set up yet. A server that was deleted in the setup counts as that after the next restart. Never publish such a build, anyone can read the Wi-Fi password from it.
 
 ## Calibration
 The MH-Z19 drifts, so the device calibrates it automatically. Calibrating tells the sensor that the current air has 400 ppm, like outdoor air. This happens when the sensor shows
@@ -61,7 +71,7 @@ The MH-Z19 drifts, so the device calibrates it automatically. Calibrating tells 
 
 Both only count while the temperature of the sensor is steady, because sun or cold air on the sensor changes its readings for a while.
 
-This works best if the device is always powered and the room is empty and aired out at least once a day. Without power it forgets the last 18 hours and starts again. The InfluxDB fields `calibrationsTooLow` and `calibrationsTooHigh` count the calibrations since the device was plugged in.
+This works best if the device is always powered and the room is empty and aired out at least once a day. Without power it forgets the last 18 hours and starts again. The server gets the number of calibrations since the device was plugged in, as `calibrations_too_low` and `calibrations_too_high`.
 
 You can test the rules without a device: `pio test -e native` (needs g++).
 

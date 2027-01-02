@@ -2,15 +2,14 @@
 #include <FS.h>          // this needs to be first, or it all crashes and burns...
 #include <WiFiManager.h> // https://github.com/tzapu/WiFiManager
 #include <ArduinoJson.h> // https://github.com/bblanchon/ArduinoJson
-#include <SPIFFS.h>
 
 #include <Ticker.h>
-#include <Update.h>
-#include "Version.h"
+#include "Average.h"
+#include "Backend.h"
 #include "Calibration.h"
+#include "Settings.h"
 
 #include "MHZ19.h"
-#include <InfluxDbClient.h>
 #include "FastLED.h"
 #include "ampelLeds.h"
 #include <sstream>
@@ -21,37 +20,28 @@
 // Set to false to prevent leaking secrets in serial console
 #define CO2_WIFI_DEBUG false
 #define CO2_LIGHT_DEBUG false
-#define FORMAT_SPIFFS_ON_FAIL true
 
 /* WiFi */
 #define START_SETUP_PIN 0
 #define RECONNECT_INTERVAL 60000
 #define MAX_HOTSPOT_SECONDS 900
-#define RESTART_WITHOUT_UPLOAD 86400000 // 24 hours
+#define SEND_INTERVAL 60000
+#define RESTART_WITHOUT_SERVER 86400000 // 24 hours
 
 bool isWiFiOK = false;
 unsigned long reconnectTimer = 0;
-char influxDBURL[40] = "";
-char influxDBOrg[32] = "";
-char influxDBBucket[32] = "";
-char influxDBToken[128] = "";
-char lastestVersionURL[60] = "";
-char firmwarePath[60] = "";
-char useWifi[2] = "1";
 bool shouldShowPortal = false;
-char tempOffsetBME[5] = "-3.0";
+Settings settings;
+unsigned long sendTimer = 0;
+unsigned long lastServerAnswerTimer = 0;
 
 WiFiManager wm;
-WiFiManagerParameter influxDBURLParam("influxDBURLID", "Influx DB URL");
-WiFiManagerParameter influxDBOrgParam("influxDBOrgID", "Influx DB Org");
-WiFiManagerParameter influxDBBucketParam("influxDBBucketID", "Influx DB Bucket");
-WiFiManagerParameter influxDBTokenParam("influxDBTokenID", "Influx DB Token");
-WiFiManagerParameter lastestVersionURLParam("lastestVersionURLID", "URL with string of last version number");
-WiFiManagerParameter firmwarePathParam("firmwarePathID", "Urlpath of firmware.bin");
-WiFiManagerParameter useWifiParam("useWifiID", "Use Wifi 1/0", useWifi, 2);
-WiFiManagerParameter tempOffsetBMEParam("tempOffsetBME", "Temperature offset for BME", tempOffsetBME, 5);
-WiFiManagerParameter calibrateNowParam("calibrateNow", "Calibrate MH-Z19B now to 400 ppm", "0", 2);
-
+char approvalCodeHTML[100] = "";
+WiFiManagerParameter approvalCodeParam(approvalCodeHTML);
+WiFiManagerParameter serverParam("server", "Server, e.g. sensors.example.org. The device gets a new approval code when you change it.", "", 100);
+WiFiManagerParameter useWifiParam("useWifiID", "Use Wifi 1/0", "1", 1);
+WiFiManagerParameter tempOffsetBMEParam("tempOffsetBME", "Temperature offset for BME", "", 8);
+WiFiManagerParameter calibrateNowParam("calibrateNow", "Calibrate MH-Z19B to 400 ppm when this hotspot closes 1/0", "0", 1);
 
 /* MH Z19B */
 #define RX_PIN 16
@@ -61,24 +51,21 @@ WiFiManagerParameter calibrateNowParam("calibrateNow", "Calibrate MH-Z19B now to
 MHZ19 myMHZ19;
 HardwareSerial mySerial(2);
 unsigned long getDataTimer = 0;
-int lastCO2 = 0;
 bool MHZ19OK = false;
 bool isMHZ19SetUp = false;
-unsigned long lastSuccessfulWriteTimer = 0;
+bool shouldCalibrate = false;
+float sensorTemperature = NAN; // of the MH-Z19
 unsigned long readCount = 0;
 
-/* Influx DB */
-InfluxDBClient client;
-Point sensor("Environment");
-bool shouldWriteToInflux = false;
-
 /* BME280 */
-// Temperature compensation for the setup
-// #define TEMP_COMPENSATION -3.0f
-// Altitude of the location
-#define ALTITUDE 277.0f
 Adafruit_BME280 bme;
 bool bmeOK = false;
+
+/* What is sent once a minute */
+Average averageCO2(0, 40000);
+Average averageTemperature(-50, 100);
+Average averageHumidity(0, 100);
+Average averagePressure(300, 1100); // hPa
 
 /* miscellaneous */
 String chipId = "";
@@ -86,10 +73,6 @@ String chipId = "";
 String deviceName = "CO2 Ampel ";
 
 unsigned long getBlinkTimer = 0;
-
-String newVersion = "";
-unsigned long lastUpdateTimer = 0;
-unsigned int checkCount = 0;
 
 // Not cleared by a restart, only by a power cut
 RTC_NOINIT_ATTR Calibration::State calibrationState;
@@ -117,150 +100,6 @@ void setupMHZ19()
   MHZ19OK = myMHZ19.errorCode == RESULT_OK;
 }
 
-void checkUpdate()
-{
-  if (WiFi.isConnected())
-  {
-    std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure);
-    client->setInsecure();
-    {
-      // Add a scoping block for HTTPClient https to make sure it is destroyed before WiFiClientSecure *client is
-      HTTPClient https;
-      https.setUserAgent(deviceName + chipId + " " + VERSION);
-      Serial.print("[HTTPS] begin...\n");
-      if (https.begin(*client, lastestVersionURL))
-      { // HTTPS
-        Serial.print("[HTTPS] GET...\n");
-        // start connection and send HTTP header
-        int httpCode = https.GET();
-
-        // httpCode will be negative on error
-        if (httpCode > 0)
-        {
-          // HTTP header has been send and Server response header has been handled
-          Serial.printf("[HTTPS] GET... code: %d\n", httpCode);
-
-          // file found at server
-          if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_MOVED_PERMANENTLY)
-          {
-            std::string nV;
-            newVersion = https.getStream().readStringUntil('\n');
-            Serial.println(newVersion);
-          }
-        }
-        else
-        {
-          Serial.printf("[HTTPS] GET... failed, error: %s\n", https.errorToString(httpCode).c_str());
-        }
-
-        https.end();
-      }
-      else
-      {
-        Serial.printf("[HTTPS] Unable to connect\n");
-      }
-
-      // End extra scoping block
-    }
-  }
-}
-void processOTAUpdate()
-{
-  if (WiFi.isConnected())
-  {
-    std::unique_ptr<WiFiClientSecure> client(new WiFiClientSecure); // also freed if the update fails
-    if (client)
-    {
-      client->setInsecure();
-      {
-        // Add a scoping block for HTTPClient https to make sure it is destroyed before WiFiClientSecure *client is
-        HTTPClient https;
-        https.setUserAgent(deviceName + chipId + " " + VERSION);
-
-        Serial.print("[HTTPS] begin...\n");
-        if (https.begin(*client, firmwarePath))
-        { // HTTPS
-          Serial.print("[HTTPS] GET...\n");
-          // start connection and send HTTP header
-          int httpCode = https.GET();
-
-          // httpCode will be negative on error
-          if (httpCode > 0)
-          {
-            // HTTP header has been send and Server response header has been handled
-            Serial.printf("[HTTPS] GET... code: %d\n", httpCode);
-            if (httpCode == HTTP_CODE_FOUND)
-            {
-              Serial.println("https.hasHeader(\"location\")???");
-              Serial.println(https.hasHeader("location"));
-            }
-            // file found at server
-            if (httpCode == HTTP_CODE_OK) // || httpCode == HTTP_CODE_MOVED_PERMANENTLY)
-            {
-              int contentLength = https.getSize();
-              Serial.println(contentLength);
-              if (contentLength <= 0)
-              {
-                Serial.println("Content-Length not defined");
-                return;
-              }
-              bool canBegin = Update.begin(contentLength);
-              if (!canBegin)
-              {
-                Serial.println("Not enough space to begin OTA");
-                return;
-              }
-              Serial.println("Will begin OTA Update");
-              Client &client = https.getStream();
-              int written = Update.writeStream(client);
-              if (written != contentLength)
-              {
-                Serial.println(String("OTA written ") + written + " / " + contentLength + " bytes");
-                return;
-              }
-
-              if (!Update.end())
-              {
-                Serial.println("Error #" + String(Update.getError()));
-                return;
-              }
-
-              if (!Update.isFinished())
-              {
-                Serial.println("Update failed.");
-                return;
-              }
-
-              Serial.println("Update successfully completed. Rebooting.");
-              ESP.restart();
-            }
-            else if (httpCode == HTTP_CODE_MOVED_PERMANENTLY)
-            {
-              Serial.println("Moved Permanently");
-            }
-          }
-          else
-          {
-            Serial.printf("[HTTPS] GET... failed, error: %s\n", https.errorToString(httpCode).c_str());
-          }
-
-          https.end();
-        }
-        else
-        {
-          Serial.printf("[HTTPS] Unable to connect\n");
-        }
-
-        // End extra scoping block
-      }
-    }
-    else
-    {
-      Serial.println("Unable to create client");
-    }
-  }
-}
-
 void calibrateIfNeeded(int ppm, float sensorTemp)
 {
   const Calibration::Action action = calibration.update(millis(), ppm, lroundf(sensorTemp));
@@ -275,7 +114,7 @@ void calibrateIfNeeded(int ppm, float sensorTemp)
   }
 }
 
-void readCO2()
+void readCO2(float temperature)
 {
   if (!MHZ19OK)
   {
@@ -296,15 +135,12 @@ void readCO2()
   }
   if (MHZ19OK)
   {
-    // bme.takeForcedMeasurement();
-    float temp = bme.readTemperature();
-    float tempCompensation = bme.getTemperatureCompensation();
-
     float CO2;
     CO2 = myMHZ19.getCO2(); // Request CO2 (as ppm)
     bool isReadingOK = myMHZ19.errorCode == RESULT_OK;
     float mhzTemp = myMHZ19.getTemperature();
     isReadingOK = isReadingOK && myMHZ19.errorCode == RESULT_OK;
+    sensorTemperature = isReadingOK ? mhzTemp : NAN;
     readCount++;
     if (isReadingOK && readCount > 4) // the first readings are often wrong
     {
@@ -316,46 +152,77 @@ void readCO2()
       showCO2(CO2);
       if (bmeOK)
       {
-        showTemp(temp);
+        showTemp(temperature);
       }
       FastLED.show();
 
       Serial.print("CO2 (ppm): ");
       Serial.println(CO2);
-      Serial.print("Temp: ");
-      Serial.println(temp);
-
-      if (isWiFiOK && shouldWriteToInflux)
-      {
-        sensor.clearFields();
-        sensor.clearTags();
-
-        sensor.addTag("device", deviceName + chipId);
-        sensor.addTag("SSID", WiFi.SSID());
-
-        sensor.addField("rssi", WiFi.RSSI());
-        sensor.addField("ppm", CO2);
-        sensor.addField("mhzTemp", mhzTemp);
-        sensor.addField("readCountSinceLastBoot", readCount);
-        sensor.addField("calibrationsTooLow", calibration.tooLowCount());
-        sensor.addField("calibrationsTooHigh", calibration.tooHighCount());
-        if (bmeOK)
-        {
-          float pressure = bme.readPressure();
-          sensor.addField("seaLevelPressure", bme.seaLevelForAltitude(ALTITUDE, pressure));
-          sensor.addField("temp", temp);
-          sensor.addField("tempCompensation", tempCompensation);
-          sensor.addField("humidity", bme.readHumidity());
-          sensor.addField("pressure", pressure);
-        }
-        if (client.writePoint(sensor))
-        {
-          lastSuccessfulWriteTimer = millis();
-        }
-      }
-
-      lastCO2 = CO2;
+      averageCO2.add(CO2);
     }
+  }
+}
+
+float readBME()
+{
+  if (!bmeOK)
+  {
+    return NAN;
+  }
+  const float temperature = bme.readTemperature();
+  averageTemperature.add(temperature);
+  averageHumidity.add(bme.readHumidity());
+  averagePressure.add(bme.readPressure() / 100);
+  Serial.print("Temp: ");
+  Serial.println(temperature);
+  return temperature;
+}
+
+void measure()
+{
+  readCO2(readBME());
+}
+
+double rounded(double value, int decimals)
+{
+  const double factor = pow(10, decimals);
+  return round(value * factor) / factor;
+}
+
+void addAverage(JsonDocument &reading, const char *name, Average &average, int decimals)
+{
+  if (!average.isEmpty())
+  {
+    reading[name] = rounded(average.take(), decimals);
+  }
+}
+
+/**
+ * Sends the averages since the last time. Without a connection they are lost.
+ */
+void sendReading()
+{
+  StaticJsonDocument<512> reading;
+  addAverage(reading, "co2_ppm", averageCO2, 0);
+  addAverage(reading, "temperature", averageTemperature, 2);
+  addAverage(reading, "humidity", averageHumidity, 1);
+  addAverage(reading, "pressure", averagePressure, 1);
+
+  JsonObject extra = reading.createNestedObject("extra");
+  extra["version"] = VERSION;
+  extra["uptime"] = millis() / 1000;
+  extra["rssi"] = WiFi.RSSI();
+  extra["temperature_offset"] = rounded(settings.temperatureOffset, 2);
+  if (!isnan(sensorTemperature))
+  {
+    extra["sensor_temperature"] = rounded(sensorTemperature, 2);
+  }
+  extra["calibrations_too_low"] = calibration.tooLowCount();
+  extra["calibrations_too_high"] = calibration.tooHighCount();
+
+  if (isWiFiOK && !settings.server().isEmpty() && sendToBackend(settings, chipId, reading))
+  {
+    lastServerAnswerTimer = millis();
   }
 }
 
@@ -373,176 +240,56 @@ void initFastLED()
   FastLED.show();
 }
 
-void loadParamsFromSpiffs()
+/**
+ * What the portal shows. It keeps the values that were entered, so this is needed after every change.
+ */
+void fillPortal()
 {
-  // read configuration from FS json
-  Serial.println("mounting FS...");
-
-  if (SPIFFS.begin(FORMAT_SPIFFS_ON_FAIL))
-  {
-    if (SPIFFS.exists("/config.json"))
-    {
-      // file exists, reading and loading
-      File configFile = SPIFFS.open("/config.json", "r");
-      if (configFile)
-      {
-        size_t size = configFile.size();
-        // Allocate a buffer to store contents of the file.
-        std::unique_ptr<char[]> buf(new char[size]);
-
-        configFile.readBytes(buf.get(), size);
-        DynamicJsonDocument jsonDoc(1024);
-        deserializeJson(jsonDoc, buf.get());
-
-        if (jsonDoc.containsKey("influxDBURL"))
-        {
-          strcpy(influxDBURL, jsonDoc["influxDBURL"]);
-        }
-        if (jsonDoc.containsKey("influxDBOrg"))
-        {
-          strcpy(influxDBOrg, jsonDoc["influxDBOrg"]);
-        }
-        if (jsonDoc.containsKey("influxDBBucket"))
-        {
-          strcpy(influxDBBucket, jsonDoc["influxDBBucket"]);
-        }
-        if (jsonDoc.containsKey("influxDBToken"))
-        {
-          strcpy(influxDBToken, jsonDoc["influxDBToken"]);
-        }
-        if (jsonDoc.containsKey("lastestVersionURL"))
-        {
-          strcpy(lastestVersionURL, jsonDoc["lastestVersionURL"]);
-        }
-        if (jsonDoc.containsKey("firmwarePath"))
-        {
-          strcpy(firmwarePath, jsonDoc["firmwarePath"]);
-        }
-        if (jsonDoc.containsKey("useWifi"))
-        {
-          strcpy(useWifi, jsonDoc["useWifi"]);
-        }
-        if (jsonDoc.containsKey("tempOffsetBME"))
-        {
-          strcpy(tempOffsetBME, jsonDoc["tempOffsetBME"]);
-        }
-      }
-      else
-      {
-        Serial.println("failed to load json config");
-      }
-    }
-    else
-    {
-      Serial.println("/config.json does not exist (yet)");
-    }
-  }
-  else
-  {
-    Serial.println("failed to mount FS");
-  }
-}
-
-void storeParamsInJSON()
-{
-  DynamicJsonDocument jsonDoc(1024);
-
-  jsonDoc["influxDBURL"] = influxDBURL;
-  jsonDoc["influxDBOrg"] = influxDBOrg;
-  jsonDoc["influxDBBucket"] = influxDBBucket;
-  jsonDoc["influxDBToken"] = influxDBToken;
-  jsonDoc["lastestVersionURL"] = lastestVersionURL;
-  jsonDoc["firmwarePath"] = firmwarePath;
-  jsonDoc["useWifi"] = useWifi;
-  jsonDoc["tempOffsetBME"] = tempOffsetBME;
-
-  File configFile = SPIFFS.open("/config.json", "w");
-  if (!configFile)
-  {
-    Serial.println("failed to open config file for writing");
-  }
-
-  serializeJson(jsonDoc, configFile);
-
-  configFile.close();
+  snprintf(approvalCodeHTML, sizeof(approvalCodeHTML), "<p>Approval code: <b>%s</b><br>Number: %s</p>", settings.code().c_str(), chipId.c_str());
+  serverParam.setValue(settings.server().c_str(), 100);
+  useWifiParam.setValue(settings.useWifi ? "1" : "0", 1);
+  tempOffsetBMEParam.setValue(String(settings.temperatureOffset).c_str(), 8);
+  calibrateNowParam.setValue("0", 1);
 }
 
 void saveParams()
 {
-
   Serial.println("Save params");
-  if (influxDBURL != influxDBURLParam.getValue() || influxDBBucket != influxDBBucketParam.getValue())
-  {
-    // An empty field means that the token hasn't changed, because the portal never shows it.
-    // With a new URL it has to be entered again, or a stranger could have it sent to their own server.
-    if (strcmp(influxDBTokenParam.getValue(), "") != 0 || strcmp(influxDBURLParam.getValue(), influxDBURL) != 0)
-    {
-      strcpy(influxDBToken, influxDBTokenParam.getValue());
-      influxDBTokenParam.setValue("", 128); // the portal would show it from now on
-    }
-    strcpy(influxDBURL, influxDBURLParam.getValue());
-    strcpy(influxDBOrg, influxDBOrgParam.getValue());
-    strcpy(influxDBBucket, influxDBBucketParam.getValue());
-    strcpy(lastestVersionURL, lastestVersionURLParam.getValue());
-    strcpy(firmwarePath, firmwarePathParam.getValue());
+  settings.setServer(serverParam.getValue());
+  settings.useWifi = strcmp(useWifiParam.getValue(), "0") != 0;
+  String offset = tempOffsetBMEParam.getValue();
+  offset.replace(',', '.');
+  settings.temperatureOffset = offset.toFloat();
+  settings.store();
 
-    strcpy(useWifi, useWifiParam.getValue());
-
-    strcpy(tempOffsetBME, tempOffsetBMEParam.getValue());
-
-    storeParamsInJSON();
-
-    if (CO2_LIGHT_DEBUG)
-    {
-      Serial.println("### INFLUX ###");
-      Serial.print("URL: ");
-      Serial.println(influxDBURL);
-      Serial.print("Org: ");
-      Serial.println(influxDBOrg);
-      Serial.print("Bucket: ");
-      Serial.println(influxDBBucket);
-      Serial.print("Token: ");
-      Serial.println(influxDBToken);
-      Serial.print("Latest URL: ");
-      Serial.println(lastestVersionURL);
-      Serial.print("Firmware Path: ");
-      Serial.println(firmwarePath);
-    }
-
-    client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
-    shouldWriteToInflux = client.validateConnection();
-    lastSuccessfulWriteTimer = millis(); // time without these settings doesn't count
-
-    if (strcmp(calibrateNowParam.getValue(), "1") == 0)
-    {
-      Serial.println("Calibrating...");
-      myMHZ19.calibrate();
-      calibration.forgetReadings();
-    }
-  }
+  bme.setTemperatureCompensation(settings.temperatureOffset);
+  shouldCalibrate = shouldCalibrate || strcmp(calibrateNowParam.getValue(), "1") == 0;
+  lastServerAnswerTimer = millis(); // time without these settings doesn't count
+  fillPortal();
 }
 
-void initIfAllBuildFlagsAreSet()
+/**
+ * Settings from the build, so that the first flash is all it takes to set up a device. Anyone who gets such a
+ * build can read the Wi-Fi password from it.
+ */
+void useBuildSettings()
 {
-  // Use Buildflags for faster deployment in Schools
-#if defined(INFLUXDB_URL) && defined(INFLUXDB_DB_ORG) && defined(INFLUXDB_DB_BUCKET) && defined(INFLUXDB_DB_TOKEN) && defined(LATEST_VERSION_URL) && defined(FIRMWARE_PATH)
-  if (strcmp(influxDBBucket, "") == 0 && strcmp(influxDBOrg, "") == 0 && strcmp(influxDBBucket, "") == 0 && strcmp(influxDBToken, "") == 0)
+#ifdef SERVER_ADDRESS
+  if (settings.server().isEmpty())
   {
-    strcpy(influxDBURL, INFLUXDB_URL);
-    strcpy(influxDBOrg, INFLUXDB_DB_ORG);
-    strcpy(influxDBBucket, INFLUXDB_DB_BUCKET);
-    strcpy(influxDBToken, INFLUXDB_DB_TOKEN);
-    strcpy(lastestVersionURL, LATEST_VERSION_URL);
-    strcpy(firmwarePath, FIRMWARE_PATH);
-    storeParamsInJSON();
+    settings.setServer(SERVER_ADDRESS);
+    settings.store();
   }
 #endif
 
-#if defined(WIFI_SSID) && defined(WIFI_PASS) && defined(INFLUXDB_URL) && defined(INFLUXDB_DB_ORG) && defined(INFLUXDB_DB_BUCKET) && defined(INFLUXDB_DB_TOKEN) && defined(LATEST_VERSION_URL) && defined(FIRMWARE_PATH) // all set start wifi
-  WiFi.mode(WIFI_STA);
-  if (WiFi.psk() == "") // Only on first run
+#if defined(WIFI_SSID) && defined(WIFI_PASS)
+  if (settings.useWifi)
   {
-    WiFi.begin(WIFI_SSID, WIFI_PASS);
+    WiFi.mode(WIFI_STA);
+    if (!wm.getWiFiIsSaved()) // Only on first run
+    {
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+    }
   }
 #endif
 }
@@ -567,34 +314,27 @@ bool startSetupHotspot()
   // The portal has no login, and WiFiManager would also open it to the Wi-Fi the device is connected to
   WiFi.disconnect();
   WiFi.mode(WIFI_AP);
+  fillPortal();
   // Every page view starts WiFiManager's timeout again, so nobody is shut out while using the portal. This
   // limit is for the case that it never ends, because the device doesn't measure meanwhile.
   Ticker limit;
   limit.once(MAX_HOTSPOT_SECONDS, []() { wm.stopConfigPortal(); });
-  return wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
+  const bool isConnected = wm.startConfigPortal((deviceName + chipId).c_str(), ("pass" + chipId).c_str());
+  if (!settings.useWifi)
+  {
+    WiFi.mode(WIFI_OFF); // it is connected if the Wi-Fi was entered as well
+    return false;
+  }
+  return isConnected;
 }
 
 void setupWifi()
 {
-  initIfAllBuildFlagsAreSet();
+  useBuildSettings();
   wm.setDebugOutput(CO2_WIFI_DEBUG);
 
-  influxDBURLParam.setValue(influxDBURL, 40);
-  influxDBOrgParam.setValue(influxDBOrg, 32);
-  influxDBBucketParam.setValue(influxDBBucket, 32);
-  // Don't set token, otherwise it can be read from the web portal
-  influxDBTokenParam.setValue("", 128);
-  lastestVersionURLParam.setValue(lastestVersionURL, 32);
-  firmwarePathParam.setValue(firmwarePath, 32);
-  useWifiParam.setValue(useWifi, 2);
-  tempOffsetBMEParam.setValue(tempOffsetBME, 5);
-
-  wm.addParameter(&influxDBURLParam);
-  wm.addParameter(&influxDBOrgParam);
-  wm.addParameter(&influxDBBucketParam);
-  wm.addParameter(&influxDBTokenParam);
-  wm.addParameter(&lastestVersionURLParam);
-  wm.addParameter(&firmwarePathParam);
+  wm.addParameter(&approvalCodeParam);
+  wm.addParameter(&serverParam);
   wm.addParameter(&useWifiParam);
   wm.addParameter(&tempOffsetBMEParam);
   wm.addParameter(&calibrateNowParam);
@@ -609,7 +349,7 @@ void setupWifi()
 
   wm.setClass("invert");
   wm.setHostname((deviceName + chipId).c_str());
-  if (strcmp(useWifi, "1") == 0)
+  if (settings.useWifi)
   {
     wm.setEnableConfigPortal(false);
     isWiFiOK = wm.autoConnect();
@@ -622,11 +362,11 @@ void setupWifi()
 }
 
 /**
- * Restores the connections to the Wi-Fi and to InfluxDB while the measurements go on
+ * Restores the connection to the Wi-Fi while the measurements go on
  */
 void keepConnected()
 {
-  if (strcmp(useWifi, "1") != 0 || millis() - reconnectTimer < RECONNECT_INTERVAL)
+  if (!settings.useWifi || millis() - reconnectTimer < RECONNECT_INTERVAL)
   {
     return;
   }
@@ -636,10 +376,6 @@ void keepConnected()
     // The ESP32 itself gives up after some errors and doesn't try at all once the setup hotspot was open
     Serial.println("Reconnecting to Wi-Fi ...");
     WiFi.reconnect();
-  }
-  else if (!shouldWriteToInflux)
-  {
-    shouldWriteToInflux = client.validateConnection();
   }
   reconnectTimer = millis(); // only now, because an attempt can take longer than the interval
 }
@@ -654,35 +390,12 @@ void setup()
   Serial.begin(115200);
   setChipId();
   calibration.begin();
-  loadParamsFromSpiffs(); // read params from config.json
+  settings.load();
 
   setupWifi();
 
   pinMode(START_SETUP_PIN, INPUT_PULLUP);
   attachInterrupt(START_SETUP_PIN, requestSetupHotspot, FALLING);
-
-  client.setConnectionParams(influxDBURL, influxDBOrg, influxDBBucket, influxDBToken);
-  client.setInsecure();
-  if (isWiFiOK)
-  {
-    if (CO2_LIGHT_DEBUG)
-    {
-      Serial.println("### INFLUX ###");
-      Serial.print("URL: ");
-      Serial.println(influxDBURL);
-      Serial.print("Org: ");
-      Serial.println(influxDBOrg);
-      Serial.print("Bucket: ");
-      Serial.println(influxDBBucket);
-      Serial.print("Token: ");
-      Serial.println(influxDBToken);
-      Serial.print("Latest URL: ");
-      Serial.println(lastestVersionURL);
-      Serial.print("Firmware Path: ");
-      Serial.println(firmwarePath);
-    }
-    shouldWriteToInflux = client.validateConnection();
-  }
 
   mySerial.begin(BAUDRATE, SERIAL_8N1, RX_PIN, TX_PIN);
   setupMHZ19();
@@ -703,12 +416,10 @@ void setup()
                     Adafruit_BME280::SAMPLING_X1, // humidity
                     Adafruit_BME280::FILTER_OFF);
 
-    // bme.setTemperatureCompensation(TEMP_COMPENSATION);
-    bme.setTemperatureCompensation(atof(tempOffsetBME));
+    bme.setTemperatureCompensation(settings.temperatureOffset);
   }
 
-  readCO2();
-
+  measure();
 }
 
 void loop()
@@ -716,8 +427,13 @@ void loop()
   if (millis() - getDataTimer > MEASUREMENT_INTERVAL)
   {
     isWiFiOK = WiFi.status() == WL_CONNECTED;
-    readCO2();
+    measure();
     getDataTimer = millis();
+  }
+  if (millis() - sendTimer > SEND_INTERVAL)
+  {
+    sendTimer = millis();
+    sendReading();
   }
   if (millis() - getBlinkTimer > 500)
   {
@@ -752,25 +468,30 @@ void loop()
     wm.setConfigPortalTimeout(300); // someone wants to change something, so wait longer than after the start
     isWiFiOK = startSetupHotspot();
     shouldShowPortal = false; // it is closed again
-  }
-  if (isWiFiOK && ((millis() > 45000 && checkCount == 0) || millis() - lastUpdateTimer > 3600000)) // 43200000))
-  {
-    checkUpdate();
-
-    if (Version(VERSION) < Version(newVersion.c_str()))
+    // What was measured before is too old to be sent now
+    for (Average *average : {&averageCO2, &averageTemperature, &averageHumidity, &averagePressure})
     {
-      processOTAUpdate();
+      average->take();
     }
-    checkCount++;
-    lastUpdateTimer = millis();
+  }
+  if (shouldCalibrate)
+  {
+    shouldCalibrate = false; // also without the sensor: the air may be a different one when it is back
+    if (isMHZ19SetUp)
+    {
+      Serial.println("Calibrating...");
+      myMHZ19.calibrate();
+      calibration.forgetReadings();
+    }
+    else
+    {
+      Serial.println("Not calibrating, the MH-Z19 doesn't answer");
+    }
   }
   keepConnected();
   // Last resort in case something hangs that keepConnected() can't repair
-  if (strcmp(useWifi, "1") == 0 && strcmp(influxDBURL, "") != 0 && strcmp(influxDBOrg, "") != 0 && strcmp(influxDBBucket, "") != 0 && strcmp(influxDBToken, "") != 0)
+  if (settings.useWifi && !settings.server().isEmpty() && millis() - lastServerAnswerTimer > RESTART_WITHOUT_SERVER)
   {
-    if (millis() - lastSuccessfulWriteTimer > RESTART_WITHOUT_UPLOAD)
-    {
-      ESP.restart();
-    }
+    ESP.restart();
   }
 }
